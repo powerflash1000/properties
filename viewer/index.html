@@ -752,7 +752,19 @@ let edits=E0();
 const EKEY=()=>'prop:'+APT+':edits';
 function loadEdits(){
   try{const e=JSON.parse(localStorage.getItem(EKEY())||'null');if(e)edits=Object.assign(E0(),e)}catch(x){}
-  const m=(location.hash||'').match(/e=([^&]+)/);if(m){try{edits=Object.assign(E0(),JSON.parse(decodeURIComponent(escape(atob(m[1])))));saveEdits();try{history.replaceState(null,'',location.pathname+location.search)}catch(x){}}catch(x){}}}
+  const m=(location.hash||'').match(/e=([^&]+)/);if(m){try{const inc=JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1])))));const n=mergeEdits(inc);saveEdits();linkImported=n;try{history.replaceState(null,'',location.pathname+location.search)}catch(x){}}catch(x){console.warn('bad #e link',x)}}}
+let linkImported=-1;
+// Merge incoming edits into the local ones (instead of replacing them). Returns the number of changes brought in.
+function mergeEdits(inc){
+  inc=Object.assign(E0(),inc||{});const empty=!E0keys();let n=0;
+  if(empty){edits=JSON.parse(JSON.stringify(inc));return Object.keys(edits.mod).length+edits.del.length+edits.add.length+(edits.w||[]).length+Object.keys(edits.r||{}).length}
+  for(const id in inc.mod||{}){const a=edits.mod[id]||{},b=inc.mod[id];const r=Object.assign({},a,b);if(a.args||b.args)r.args=Object.assign({},a.args||{},b.args||{});edits.mod[id]=r;n++}
+  for(const id of inc.del||[])if(!edits.del.includes(id)){edits.del.push(id);n++}
+  for(const it of inc.add||[]){const i=edits.add.findIndex(x=>x.id===it.id);if(i>=0)edits.add[i]=it;else edits.add.push(it);n++}
+  edits.w=edits.w||[];const seen=new Set(edits.w.map(o=>JSON.stringify(o)));
+  for(const o of inc.w||[]){const k=JSON.stringify(o);if(!seen.has(k)){edits.w.push(o);seen.add(k);n++}}
+  edits.r=edits.r||{};for(const id in inc.r||{}){edits.r[id]=Object.assign({},edits.r[id]||{},inc.r[id]);n++}
+  return n}
 let editHist=[],histLast=null,histSilent=false;
 function saveEdits(){const cur=JSON.stringify(edits);try{localStorage.setItem(EKEY(),cur)}catch(x){}
   if(!histSilent&&histLast!==null&&cur!==histLast){editHist.push(histLast);if(editHist.length>80)editHist.shift()}histLast=cur;
@@ -1112,7 +1124,7 @@ async function writeBackup(m,note){
   return n||-1}
 async function syncSave(note){
   if(saving)return;
-  if(window.MODEL_INLINE){toast('نسخة Claude مقفولة على النت. الحفظ بيشتغل من صفحة GitHub.');return}
+  if(window.MODEL_INLINE&&!GHK()){openTransfer(hasEdits()?'النسخة دي مش متوصلة بـ GitHub. دوس «🔗 افتح صفحة GitHub بتعديلاتي» (أو نزّل الملف)، وهناك دوس 💾 احفظ.':'مفيش تعديلات لسه في النسخة دي.');return}
   if(!whoName()){tab='sync';renderTabs();sheetOpen&&sheetOpen(true);syncMsg('اختار مين انت (علاء ولا وفاء) الأول، وبعدها دوس احفظ.',false);toast('اختار مين بيعدّل الأول — تبويب المزامنة');return}
   if(!GHK()){tab='sync';renderTabs();sheetOpen&&sheetOpen(true);syncMsg('اكتب مفتاح GitHub الأول (مرة واحدة) وبعدها دوس احفظ.',false);toast('محتاج مفتاح GitHub (مرة واحدة) — تبويب المزامنة');return}
   saving=true;updateSaveBtn();syncMsg('بحفظ…');
@@ -1129,8 +1141,40 @@ async function syncSave(note){
       adoptModel(m);ok=true;
       const msg=n>0?'اتحفظ ✔ نسخة احتياطية رقم '+n+' على GitHub':'اتحفظ ✔ (النسخة الاحتياطية ما اتعملتش، جرّب تاني)';syncMsg(msg,n>0);toast(msg)}
     if(!ok)throw new Error('فيه جهاز بيحفظ في نفس اللحظة، دوس احفظ تاني')
-  }catch(e){syncMsg('معرفتش أحفظ: '+e.message,false);toast('معرفتش أحفظ: '+e.message)}
+  }catch(e){if(window.MODEL_INLINE){saving=false;openTransfer('الحفظ المباشر مش شغال هنا ('+e.message+'). انقل تعديلاتك لصفحة GitHub بالزرار ده واحفظ من هناك.')}else{syncMsg('معرفتش أحفظ: '+e.message,false);toast('معرفتش أحفظ: '+e.message)}}
   finally{saving=false;updateSaveBtn()}}
+// ---- Transfer edits between copies (Claude artifact / single file on a desktop / GitHub Pages) ----
+const PAGES_URL='https://powerflash1000.github.io/properties/viewer/index.html';
+function transferLink(){return PAGES_URL+(APT!=='apt1'?'?apt='+APT:'')+'#e='+encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify(edits)))))}
+function localPhotos(){const ph={},ids=new Set();const scan=a=>{const v=a&&a.img;if(typeof v==='string'&&v.startsWith('local:'))ids.add(v.slice(6))};
+  for(const id in edits.mod)scan(edits.mod[id].args);for(const it of edits.add)scan(it.args);for(const id of ids){const d=lsGet('prop:photo:'+id);if(d)ph[id]=d}return ph}
+function transferPack(withPhotos){const o={kind:'prop-edits',v:1,apt:APT,t:new Date().toISOString(),by:(whoName()||'')+' • '+deviceName(),edits};if(withPhotos){const ph=localPhotos();if(Object.keys(ph).length)o.photos=ph}return o}
+function parseTransfer(txt){txt=(txt||'').trim();if(!txt)throw new Error('مفيش نص');
+  const m=txt.match(/[#&]e=([^&\s]+)/);if(m)return{edits:JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1])))))};
+  let o;try{o=JSON.parse(txt)}catch(e){try{o=JSON.parse(decodeURIComponent(escape(atob(txt))))}catch(e2){throw new Error('الشكل مش مفهوم: الصق رابط التعديلات أو محتوى ملف التعديلات')}}
+  if(o&&o.kind==='prop-edits')return o;if(o&&(o.mod||o.add||o.del||o.w||o.r))return{edits:o};throw new Error('ده مش ملف تعديلات')}
+function importTransfer(o){
+  if(o.apt&&o.apt!==APT)throw new Error('التعديلات دي لشقة تانية ('+o.apt+')');
+  for(const id in o.photos||{}){try{localStorage.setItem('prop:photo:'+id,o.photos[id])}catch(e){}photoMem['local:'+id]=o.photos[id]}
+  const n=mergeEdits(o.edits);saveEdits();applyEdits();refreshAll();tab='sync';renderTabs();
+  const msg=n?'ضفت '+n+' تعديل'+(o.by&&!/^ • /.test(o.by)?' (من '+o.by+')':'')+'. راجعهم ودوس 💾 احفظ علشان يتسجلوا في المستودع.':'التعديلات دي موجودة عندك أصلًا.';xferMsg(msg,!!n);toast(msg);return n}
+function xferMsg(t,ok){const el=document.getElementById('xferMsg');if(el){el.textContent=t;el.style.color=ok===false?'var(--bad)':ok?'var(--accent)':''}}
+function openTransfer(msg){tab='sync';renderTabs();sheetOpen&&sheetOpen(true);xferMsg(msg,null);toast(msg);const h=document.getElementById('xferH');if(h)h.scrollIntoView({block:'start'})}
+function downloadText(name,txt){try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:'application/json'}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000);return true}catch(e){return false}}
+function xferAct(k,el){
+  if(k==='open'){if(!E0keys()){xferMsg('مفيش تعديلات لسه في النسخة دي.',false);return false}const L=transferLink();el.href=L;
+    if(L.length>60000)xferMsg('التعديلات كتير والرابط طويل؛ لو الصفحة ما فتحتش بيها استخدم «نزّل ملف التعديلات».',null);else xferMsg('فتحت صفحة GitHub بتعديلاتك. هناك دوس 💾 احفظ. لو الصفحة ما فتحتش، دوس «انسخ الرابط» وافتحه في المتصفح.',true);
+    if(Object.keys(localPhotos()).length)toast('الصور اللي رفعتها هنا مش بتتنقل في الرابط، استخدم الملف');return true}
+  if(k==='copylink'){if(!E0keys()){xferMsg('مفيش تعديلات لسه في النسخة دي.',false);return}copyText(transferLink(),'xferMsg');return}
+  if(k==='copy'){copyText(JSON.stringify(transferPack(false)),'xferMsg');return}
+  if(k==='dl'){if(!E0keys()){xferMsg('مفيش تعديلات لسه في النسخة دي.',false);return}const d=new Date(),nm='edits-'+APT+'-'+d.toISOString().slice(0,16).replace(/[:T]/g,'-')+'.json';
+    if(downloadText(nm,JSON.stringify(transferPack(true),null,1)))xferMsg('نزّلت '+nm+'. افتح صفحة GitHub ← المزامنة ← «📂 استورد ملف». لو الملف ما نزلش، استخدم «انسخ التعديلات كنص».',true);else xferMsg('التنزيل مقفول هنا، استخدم «انسخ التعديلات كنص».',false);return}
+  if(k==='file'){const f=document.getElementById('xferFile');if(f){f.value='';f.click()}return}
+  if(k==='paste'){const w=document.getElementById('xferPaste');if(w){w.hidden=!w.hidden;if(!w.hidden)document.getElementById('xferTxt').focus()}return}
+  if(k==='pasteGo'){try{importTransfer(parseTransfer(document.getElementById('xferTxt').value))}catch(e){xferMsg('معرفتش أضيفهم: '+e.message,false)}return}}
+document.addEventListener('click',e=>{const el=e.target.closest('[data-xfer]');if(!el)return;const ok=xferAct(el.dataset.xfer,el);if(el.tagName==='A'&&!ok)e.preventDefault();e.stopPropagation()},true);
+window.addEventListener('hashchange',()=>{const m=(location.hash||'').match(/[#&]e=([^&]+)/);if(!m||!MODEL)return;try{const o=parseTransfer(location.hash);try{history.replaceState(null,'',location.pathname+location.search)}catch(x){}importTransfer(o)}catch(e){toast('رابط التعديلات مش سليم')}});
+document.addEventListener('change',e=>{const t=e.target;if(t.id!=='xferFile'||!t.files||!t.files[0])return;const r=new FileReader();r.onload=()=>{try{importTransfer(parseTransfer(String(r.result)))}catch(err){xferMsg('معرفتش أقرا الملف: '+err.message,false)}};r.readAsText(t.files[0])},true);
 async function syncPoll(){
   if(saving||document.hidden||window.MODEL_INLINE)return;
   try{const cur=await ghGet(ghPath());if(!cur)return;
@@ -1308,7 +1352,13 @@ function renderTabs(){
   const b=$('body');
   if(tab==='sync'){const tok=localStorage.getItem('prop:ghtoken')||'';
     b.innerHTML=`<div class="note">زرار <b>💾 احفظ</b> (تحت على الشاشة دايمًا) بيحفظ تصميمك على GitHub، ويعمل <b>نسخة احتياطية مرقّمة</b>. أي جهاز تاني (مامي والأولاد) هيشوف التعديل لوحده خلال دقيقة تقريبًا، وتعديلاتهم بتظهر عندك بنفس الطريقة. لو حد عدّل وإنت لسه ما حفظتش، التعديلات بتتدمج.</div>
-    ${window.MODEL_INLINE?'<div class="note" style="margin-top:8px;color:var(--amber)">إنت دلوقتي في نسخة Claude، وهي مقفولة على النت، فالحفظ والتحديث مش هيشتغلوا هنا. استخدم صفحة GitHub: powerflash1000.github.io/properties/viewer/index.html</div>':''}
+    ${window.MODEL_INLINE?'<div class="note" style="margin-top:8px;color:var(--amber)">إنت دلوقتي في نسخة منفصلة (نسخة Claude أو ملف على الجهاز). الحفظ المباشر غالبًا مش هيشتغل هنا، فانقل تعديلاتك لصفحة GitHub من القسم ده:</div>'+`<h4 id="xferH">نقل التعديلات بين النسخ</h4>
+    <div class="note">${window.MODEL_INLINE?'التعديلات اللي هنا محفوظة على الجهاز ده بس. علشان توصل المستودع: دوس <b>🔗 افتح صفحة GitHub بتعديلاتي</b> وهناك دوس <b>💾 احفظ</b>. أو نزّل ملف التعديلات وافتحه من صفحة GitHub.':'عدّلت في نسخة Claude أو في ملف على الكمبيوتر أو التليفون؟ استورد الملف أو الصق الرابط/النص هنا، وبعدين دوس 💾 احفظ. التعديلات بتتضاف على تعديلاتك، مش بتمسحها.'}</div>
+    <div class="chips"><a data-xfer="open" href="#" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;text-decoration:none"><button tabindex="-1" style="pointer-events:none">🔗 افتح صفحة GitHub بتعديلاتي</button></a><button data-xfer="copylink">انسخ الرابط</button><button data-xfer="dl">⬇ نزّل ملف التعديلات</button><button data-xfer="copy">انسخ التعديلات كنص</button></div>
+    <div class="chips"><button data-xfer="file">📂 استورد ملف تعديلات</button><button data-xfer="paste">📋 الصق رابط/نص تعديلات</button></div>
+    <input type="file" id="xferFile" accept=".json,application/json,text/plain" hidden>
+    <div id="xferPaste" hidden><textarea id="xferTxt" placeholder="الصق هنا رابط التعديلات أو محتوى الملف" style="width:100%;height:80px;margin-top:6px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px"></textarea><div class="chips"><button data-xfer="pasteGo">ضيف التعديلات دي</button></div></div>
+    <div class="note" id="xferMsg" style="margin-top:6px"></div>`:''}
     <h4>مين بيعدّل على الجهاز ده؟</h4>
     <div class="chips">${['علاء','وفاء'].map(n=>`<button data-who="${n}" class="${whoName()===n?'on':''}">${n}</button>`).join('')}<button data-who="*" class="${whoName()&&!['علاء','وفاء'].includes(whoName())?'on':''}">${whoName()&&!['علاء','وفاء'].includes(whoName())?esc2(whoName()):'غيره…'}</button></div>
     <div class="note">الاسم بيظهر في كل نسخة احتياطية علشان تعرفوا مين عمل إيه.</div>
@@ -1320,7 +1370,14 @@ function renderTabs(){
     <div id="bkList" style="margin-top:6px"></div>
     <h4>إزاي تعمل المفتاح (مرة واحدة لكل جهاز)</h4>
     <div class="note">1) افتح github.com/settings/personal-access-tokens/new<br>2) الاسم: properties-viewer، والمدة: 90 يوم.<br>3) Repository access: <b>Only select repositories</b> واختار <b>properties</b>.<br>4) Permissions → Repository permissions → <b>Contents: Read and write</b>.<br>5) Generate token وانسخه وحطه فوق.<br>المفتاح بيتحفظ على الجهاز ده بس ومش بيتبعت لحد. أي حد معاه المفتاح يقدر يعدّل المستودع، فمتبعتوش في رسائل عامة، وتقدر تمسحه من GitHub في أي وقت. كل فرد في العيلة يعمل مفتاحه من حسابه (لازم تضيفه Collaborator على المستودع) أو تديله مفتاح مخصوص ليه.</div>
-    <h4>من غير مفتاح</h4><div class="note">اضغط «انسخ تعديلاتي» في تبويب العفش وابعتها لـ Claude في الشات، وهو يثبّتها في المستودع.</div>`}
+    ${window.MODEL_INLINE?'':`<h4 id="xferH">نقل التعديلات بين النسخ</h4>
+    <div class="note">${window.MODEL_INLINE?'التعديلات اللي هنا محفوظة على الجهاز ده بس. علشان توصل المستودع: دوس <b>🔗 افتح صفحة GitHub بتعديلاتي</b> وهناك دوس <b>💾 احفظ</b>. أو نزّل ملف التعديلات وافتحه من صفحة GitHub.':'عدّلت في نسخة Claude أو في ملف على الكمبيوتر أو التليفون؟ استورد الملف أو الصق الرابط/النص هنا، وبعدين دوس 💾 احفظ. التعديلات بتتضاف على تعديلاتك، مش بتمسحها.'}</div>
+    <div class="chips"><a data-xfer="open" href="#" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;text-decoration:none"><button tabindex="-1" style="pointer-events:none">🔗 افتح صفحة GitHub بتعديلاتي</button></a><button data-xfer="copylink">انسخ الرابط</button><button data-xfer="dl">⬇ نزّل ملف التعديلات</button><button data-xfer="copy">انسخ التعديلات كنص</button></div>
+    <div class="chips"><button data-xfer="file">📂 استورد ملف تعديلات</button><button data-xfer="paste">📋 الصق رابط/نص تعديلات</button></div>
+    <input type="file" id="xferFile" accept=".json,application/json,text/plain" hidden>
+    <div id="xferPaste" hidden><textarea id="xferTxt" placeholder="الصق هنا رابط التعديلات أو محتوى الملف" style="width:100%;height:80px;margin-top:6px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px"></textarea><div class="chips"><button data-xfer="pasteGo">ضيف التعديلات دي</button></div></div>
+    <div class="note" id="xferMsg" style="margin-top:6px"></div>`}
+    <h4>من غير مفتاح</h4><div class="note">نزّل ملف التعديلات (أو انسخها كنص) وابعته لـ Claude في الشات، وهو يثبّتها في المستودع.</div>`}
   else if(tab==='ctrl'){b.innerHTML=`<h4>العصا (الدايرة)</h4>${chips('stickMode',[['auto','تلقائي: الكاميرا بتلفّ ناحية اتجاه العصا وتمشي'],['strafe','حر: مشي جانبي من غير لفّ'],['turn','يمين/شمال = لفّ حوالين نفسك']],ST.stickMode)}${sl('turn','سرعة اللفّ بالعصا',ST.turn||1.6,.5,4,.1,'')}
     <h4>الحركة</h4>${sl('speed','سرعة المشي',ST.speed,.5,4,.1,' م/ث')}${sl('sens','حساسية النظر',ST.sens,.3,2.5,.1,'×')}
     ${tg('inv','عكس اتجاه النظر لفوق وتحت',ST.inv)}${tg('autoLevel','النظر يرجع أفقي لوحده وانت ماشي',ST.autoLevel)}<h4>لفّة 360° تلقائية (للتفرج)</h4>${chips('spin',[[0,'واقف'],[1,'لفّ يمين'],[-1,'لفّ شمال']],+ST.spin||0)}${sl('spinSpeed','سرعة اللفّة',ST.spinSpeed||.45,.1,1.5,.05,'')}
@@ -1531,6 +1588,7 @@ function boot(){
   $('bSave').onclick=()=>syncSave();$('bTour').onclick=tourStart;$('bUndo').onclick=undoEdit;updateSaveBtn();setTimeout(syncPoll,2500);
   window.__walk={colliders:()=>colliders,labelHidden,wallGrp:()=>wallGrp,fitWall,syncPoll,hasEdits,setRoom,restoreBackup,listBackups,dimStep,bakedModel,syncSave,syncPull,moveToRoomWall,putOnWall,snapItemToWall,itemById,get selId(){return selId},get selWall(){return selWall},get lastHit(){return lastHit},get pitch(){return pitch},set pitch(v){pitch=v},get pos(){return pos},get yaw(){return yaw},set yaw(v){yaw=v},get glide(){return glide},toast,wallOp,wallAction,OPINFO,get WALLS(){return WALLS},get ROOMS(){return ROOMS},setSel:(w,o)=>{selWall=w;selOp=o||null;wallHL();renderWallPanel()},ST,P,goPreset,setMode,rebuild,get Q(){return Q},cam,scene,get FURN(){return FURN},get edits(){return edits},selectItem,nudge,rotItem,addItem,delItem,orbit,focusRoom,orbitZoom,get mode(){return mode},enterHere,refurnish,furnMap};
 }
+setTimeout(()=>{if(linkImported>0)toast('وصلت تعديلاتك من النسخة التانية ('+linkImported+'). دوس 💾 احفظ علشان تتسجل في المستودع.');else if(linkImported===0)toast('التعديلات اللي في الرابط موجودة عندك أصلًا.')},2500);
 (window.MODEL_INLINE?Promise.resolve(window.MODEL_INLINE):fetch('../apartments/'+APT+'/model.json').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}))
  .then(m=>{applyModel(m);boot()}).catch(e=>{const x=$('err');x.style.display='flex';x.textContent='ما قدرتش أحمّل بيانات العقار: '+e.message});
 </script>

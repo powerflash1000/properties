@@ -212,7 +212,7 @@ const sbox=(w,h,d,x,y,z,m,ry,g,r=.04)=>{const me=new T.Mesh(rgeo(w,h,d,r),m);me.
 const cyl=(r,h,x,y,z,m,g,seg=20)=>{const me=new T.Mesh(new T.CylinderGeometry(r,r,h,seg),m);me.position.set(x,y+h/2,z);me.castShadow=true;me.receiveShadow=true;g.add(me);return me};
 const sph=(r,x,y,z,m,g)=>{const me=new T.Mesh(new T.SphereGeometry(r,16,12),m);me.position.set(x,y,z);me.castShadow=true;g.add(me);return me};
 const roomAt=(x,z)=>{let best=null;for(const r of ROOMS){if(x>=r.x0-.02&&x<=r.x1+.02&&z>=r.z0-.02&&z<=r.z1+.02){if(!best||(r.x1-r.x0)*(r.z1-r.z0)<(best.x1-best.x0)*(best.z1-best.z0))best=r}}return best};
-let colliders=[],Q;
+let colliders=[],Q,WPIECES=[];
 const pal=()=>PALS[ST.pal];
 function wallColor(room,wid){
   const p=pal();if(!room)return mix(p.w,'#9a9a90',.25);
@@ -232,10 +232,40 @@ function addPiece(w,u0,u1,y0,y1,list){
   const mats=vert?[mP,mN,mT,mT,mT,mT]:[mT,mT,mT,mT,mP,mN];
   const bg=new T.BoxGeometry(sx,h,sz);{const pa=bg.attributes.position,col=new Float32Array(pa.count*3);for(let i=0;i<pa.count;i++){const t=(pa.getY(i)+h/2)/h;const sh=y0<.05?(.6+.4*Math.min(1,t*1.8)):1;col[i*3]=col[i*3+1]=col[i*3+2]=y1>=P.ceil-.05?sh*(t>.9?.93:1):sh}bg.setAttribute('color',new T.BufferAttribute(col,3))}
   const me=new T.Mesh(bg,mats);me.userData={wid:w.id};me.position.set(cx,yc,cz);me.castShadow=true;me.receiveShadow=true;wallGrp.add(me);
+  WPIECES.push({me,ed:null,vert,p:w.p,t,u0,u1,y0,y1,wid:w.id});
   const ed=new T.LineSegments(new T.EdgesGeometry(bg,30),new T.LineBasicMaterial({color:'#1c1a16',transparent:true,opacity:.28}));ed.position.copy(me.position);wallGrp.add(ed);
+  WPIECES[WPIECES.length-1].ed=ed;
   if(y0<.5){colliders.push({x0:cx-sx/2,x1:cx+sx/2,z0:cz-sz/2,z1:cz+sz/2})}
   // quantities per room
   const face=len*h;if(sideP)Q.wall[sideP.id]=(Q.wall[sideP.id]||0)+face;if(sideN)Q.wall[sideN.id]=(Q.wall[sideN.id]||0)+face;
+}
+/* Wall boxes overlap at junctions (each piece runs t/2 past its end). Where two boxes share a face plane
+   facing the same way, renderers that trace rays (Blender Cycles) shade that strip black, and WebGL z-fights.
+   1) collinear pieces that overlap are trimmed to touch; 2) an end cap lying exactly on the face of a
+   crossing wall it runs into is pulled 2 mm inside that wall. Nothing visible moves. */
+function fixWallJoins(){
+  const E=1e-4,EPS=.002,TOL=.004,L=WPIECES;
+  const box=q=>q.vert?{x0:q.p-q.t/2,x1:q.p+q.t/2,z0:q.u0,z1:q.u1}:{x0:q.u0,x1:q.u1,z0:q.p-q.t/2,z1:q.p+q.t/2};
+  const coll=(a,b)=>a.vert===b.vert&&Math.abs(a.p-b.p)<E;
+  // 1) collinear overlaps (split segments of one wall line, walls continuing in another thickness)
+  for(const a of L)for(const b of L){if(a===b||!coll(a,b)||a.u1<=a.u0)continue;
+    if(Math.min(a.u1,b.u1)-Math.max(a.u0,b.u0)<=E)continue;
+    if(b.t<a.t-E||b.y0>a.y0+E||b.y1<a.y1-E)continue;          // b must cover a's section
+    if(b.t<a.t+E&&b.y0>=a.y0-E&&b.y1<=a.y1+E&&L.indexOf(b)>L.indexOf(a))continue; // equal: trim only once
+    if(a.u0<b.u0&&a.u1<=b.u1+E)a.u1=b.u0;else if(a.u1>b.u1&&a.u0>=b.u0-E)a.u0=b.u1;else if(a.u0>=b.u0-E&&a.u1<=b.u1+E)a.u1=a.u0}
+  // 2) end caps flush with the face of a crossing wall
+  for(const a of L){if(a.u1-a.u0<E)continue;const A=box(a);
+    for(const end of[0,1]){const u=end?a.u1:a.u0,inw=end?-EPS:EPS;
+      for(const b of L){if(b===a||coll(a,b)||b.u1-b.u0<E)continue;const B=box(b);
+        const lo=a.vert?B.z0:B.x0,hi=a.vert?B.z1:B.x1;
+        if(!(Math.abs(u-lo)<E||Math.abs(u-hi)<E))continue;
+        if(!(u+inw>lo&&u+inw<hi))continue;                       // a must run into b, not just touch it
+        const s0=a.vert?A.x0:A.z0,s1=a.vert?A.x1:A.z1,b0=a.vert?B.x0:B.z0,b1=a.vert?B.x1:B.z1;
+        if(s0<b0-TOL||s1>b1+TOL||a.y0<b.y0-TOL||a.y1>b.y1+TOL)continue; // b must cover the whole cap
+        if(end)a.u1-=EPS;else a.u0+=EPS;break}}}
+  for(const a of L){const len0=a.me.geometry.parameters[a.vert?'depth':'width'],len=a.u1-a.u0;
+    if(len<.001){a.me.visible=false;if(a.ed)a.ed.visible=false;continue}
+    const k=a.vert?'z':'x';for(const o of[a.me,a.ed]){if(!o)continue;o.scale[k]=len/len0;o.position[k]=(a.u0+a.u1)/2}}
 }
 const OPINFO={};
 function buildWall(w){
@@ -256,19 +286,22 @@ function buildOpening(w,o){
   const u=o.c,y0=o.sill,h=o.h,wd=o.w,fm=frameM();
   const place=(sw,sh,sd,uu,yy,mm)=>{const m=box(vert?sd:sw,sh,vert?sw:sd,vert?0:uu,yy,vert?uu:0,mm,0,g);m.castShadow=false;return m};
   if(o.ty==='win'||o.ty==='slide'){
-    place(wd,.05,.07,u,y0,fm);place(wd,.05,.07,u,y0+h-.05,fm);place(.05,h,.07,u-wd/2+.025,y0,fm);place(.05,h,.07,u+wd/2-.025,y0,fm);
-    if(o.ty==='slide')place(.05,h,.07,u,y0,fm);
+    // frame pieces run 1 cm into the reveal/sill/lintel so no face is coplanar with the wall (black strips in Cycles)
+    place(wd+.02,.06,.07,u,y0-.01,fm);place(wd+.02,.06,.07,u,y0+h-.05,fm);place(.06,h-.1,.07,u-wd/2+.02,y0+.05,fm);place(.06,h-.1,.07,u+wd/2-.02,y0+.05,fm);
+    if(o.ty==='slide')place(.05,h-.1,.07,u,y0+.05,fm);
     const gl=new T.Mesh(new T.BoxGeometry(vert?.01:wd-.1,h-.1,vert?wd-.1:.01),glassM);gl.position.set(vert?0:u,y0+h/2,vert?u:0);gl.renderOrder=2;g.add(gl);
     if(o.ty==='win'){Q.win++;Q.glass+=wd*h}else{Q.slide++;Q.glass+=wd*h}
-    if(o.ty==='win'&&o.sill>0)place(wd+.12,.04,.2,u,o.sill-.04,mat('#e8e6df',.6));
+    if(o.ty==='win'&&o.sill>0)place(wd+.12,.04,w.t+.06,u,o.sill-.03,mat('#e8e6df',.6));
     o.curtain=true;
   }else if(o.ty==='door'||o.ty==='front'){
     const front=o.ty==='front';
-    const lw=wd-.02,lh=h-.02;
+    const jt=.04,fd=w.t+.02,lw=wd-2*jt-.01,lh=h-jt-.01; // jamb lines the reveal; leaf fits inside it
     const DC={brown:'#6b4325',oak:'#a67c52',white:'#f1efe9',black:'#2b2b2e',walnut:'#4a3022',grey:'#8b8f94',cream:'#e4d9c3'};
     const dcol=DC[o.col||ST.door]||DC.brown,dm=front?mat('#3f2616',.5):mat(dcol,.5),fmd=front?mat('#3a2314',.5):mat(mix(dcol,'#000000',.15),.5),dm2=mat(mix(dcol,'#000000',.12),.55),hm=mat('#9aa0a8',.3,.9);
     const sty=front?'front':(o.style||'flush');
-    place(.06,h,.14,u-wd/2-.03,0,fmd);place(.06,h,.14,u+wd/2+.03,0,fmd);place(wd+.12,.06,.14,u,h,fmd);
+    // casing: covers the reveal, runs 2 cm into the wall and stands 1 cm proud of both faces, so none of its
+    // faces share a plane with the wall (coplanar faces render as black strips in Cycles)
+    place(jt+.02,h-jt,fd,u-wd/2+(jt-.02)/2,0,fmd);place(jt+.02,h-jt,fd,u+wd/2-(jt-.02)/2,0,fmd);place(wd+.04,jt+.02,fd,u,h-jt,fmd);
     // one leaf (width lw2) built with its hinge at local x=0 and extending to +x
     const mkLeaf=lw2=>{const leaf=new T.Group();
       if(sty==='front'){box(lw2,lh,.06,lw2/2,0,0,dm,0,leaf);for(const [yy,hh] of [[.15,.85],[1.1,.85]])box(lw2-.3,hh,.02,lw2/2,yy,.035,mat('#4a2e1a',.6),0,leaf);cyl(.015,.18,lw2-.1,1.0,.07,mat('#c9ccd1',.25,.9),leaf,10).rotation.x=Math.PI/2;box(.05,.05,.02,lw2-.12,1.12,.07,mat('#c9ccd1',.25,.9),0,leaf);return leaf}
@@ -318,7 +351,7 @@ function buildFloors(){
     if(k!=='ter'&&k!=='land'){const sm=mat('#f6f4ef',.6),hh=.09,th=.02,cx0=(r.x0+r.x1)/2,cz0=(r.z0+r.z1)/2;
       for(const [sw,sd,x,z] of[[w,th,cx0,r.z0+th/2],[w,th,cx0,r.z1-th/2],[th,d,r.x0+th/2,cz0],[th,d,r.x1-th/2,cz0]]){const b=box(sw,hh,sd,x,0,z,sm,0,world);b.castShadow=false}}
     if(k!=='ter'&&k!=='land'){ // ceiling slab (casts shadow = roof)
-      const cs=new T.Mesh(new T.BoxGeometry(w+.3,.25,d+.3),mat('#f6f5f1',.95));cs.position.set((r.x0+r.x1)/2,P.ceil+.125,(r.z0+r.z1)/2);cs.castShadow=true;cs.receiveShadow=true;ceilGrp.add(cs);
+      const cs=new T.Mesh(new T.BoxGeometry(w+.3,.25,d+.3),mat('#f6f5f1',.95));cs.position.set((r.x0+r.x1)/2,P.ceil+.125-.00006*(ROOMS.indexOf(r)%16),(r.z0+r.z1)/2); // slabs overlap past the walls: stagger them so their undersides never share a planecs.castShadow=true;cs.receiveShadow=true;ceilGrp.add(cs);
       const cp=new T.Mesh(new T.PlaneGeometry(w,d),mat('#fbfaf7',.95));cp.rotation.x=Math.PI/2;cp.position.set((r.x0+r.x1)/2,P.ceil-.001,(r.z0+r.z1)/2);cp.receiveShadow=true;ceilGrp.add(cp);
     }
     if(k==='ter'||k==='land'){ // glass railing on open sides
@@ -920,7 +953,7 @@ function interiorLights(){
       const m=glowM('#ffd9a0',1.6),sm=mat('#fbfaf7',.9),h=.14,wd=.28,y=P.ceil-h;
       const seg=(sw,sd,x,z,emissive)=>{const s=new T.Mesh(new T.BoxGeometry(sw,h,sd),sm);s.position.set(x,y+h/2,z);s.castShadow=false;lightGrp.add(s);
         const e=new T.Mesh(new T.BoxGeometry(emissive==='x'?sw-.05:.02,.02,emissive==='x'?.02:sd-.05),m);e.position.set(x+(emissive==='x'?0:(x<(r.x0+r.x1)/2?wd/2:-wd/2)),y-.005,z+(emissive==='x'?(z<(r.z0+r.z1)/2?wd/2:-wd/2):0));lightGrp.add(e)};
-      seg(w,wd,(r.x0+r.x1)/2,r.z0+wd/2,'x');seg(w,wd,(r.x0+r.x1)/2,r.z1-wd/2,'x');seg(wd,d,r.x0+wd/2,(r.z0+r.z1)/2,'z');seg(wd,d,r.x1-wd/2,(r.z0+r.z1)/2,'z');
+      seg(w,wd,(r.x0+r.x1)/2,r.z0+wd/2,'x');seg(w,wd,(r.x0+r.x1)/2,r.z1-wd/2,'x');seg(wd,d-2*wd,r.x0+wd/2,(r.z0+r.z1)/2,'z');seg(wd,d-2*wd,r.x1-wd/2,(r.z0+r.z1)/2,'z'); // side runs stop at the end runs (overlapping corners rendered black)
     }
   }
   ptAssign(true);
@@ -966,8 +999,8 @@ function build(){
   [wallGrp,furnGrp,ceilGrp,lightGrp].forEach(g=>{if(g){world.remove(g);g.traverse(o=>{if(o.geometry)o.geometry.dispose()})}});
   world.children.slice().forEach(c=>{if(c.isMesh)world.remove(c)});
   wallGrp=new T.Group();furnGrp=new T.Group();ceilGrp=new T.Group();lightGrp=new T.Group();world.add(wallGrp,furnGrp,ceilGrp,lightGrp);
-  colliders=[];Q={area:{},wall:{},win:0,slide:0,door:0,front:0,arch:0,glass:0,lights:0};
-  buildFloors();WALLS.forEach(buildWall);buildMouldings();furnish();interiorLights();
+  colliders=[];WPIECES=[];Q={area:{},wall:{},win:0,slide:0,door:0,front:0,arch:0,glass:0,lights:0};
+  buildFloors();WALLS.forEach(buildWall);fixWallJoins();buildMouldings();furnish();interiorLights();
   [ceilGrp,lightGrp].forEach(g=>{try{bakeGroup(g)}catch(e){console.warn('bake',e)}});
   ceilGrp.visible=!ST.cut;wallGrp.scale.y=ST.cut?.46:1;
   ROOMS.forEach(r=>{if(r.floor)r.floor.visible=true});

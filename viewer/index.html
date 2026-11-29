@@ -824,7 +824,7 @@ function deriveGeometry(){
     else if(op.t==='modop'){const o=(w.op||[]).find(o=>o.id===op.oid);if(o)Object.assign(o,op.patch)}
     else if(op.t==='mv'){const d=op.d,old=w.p,vert=w.ax==='v',t2=w.t/2;
       for(const r of rooms){if(!ov(r,vert,w.a,w.b))continue;const lo=vert?'x0':'z0',hi=vert?'x1':'z1',seen=k=>{if(!op.g)return false;const key=op.g+':'+r.id+':'+k;if(mvSeen.has(key))return true;mvSeen.add(key);return false};if(Math.abs(r[hi]-(old-t2))<.13&&!seen(hi))r[hi]=+(r[hi]+d).toFixed(3);if(Math.abs(r[lo]-(old+t2))<.13&&!seen(lo))r[lo]=+(r[lo]+d).toFixed(3)}
-      for(const w2 of walls){if(w2===w||w2.ax===w.ax||w2.removed)continue;if(w2.p>w.a+.1&&w2.p<w.b+.05){for(const k of['a','b'])if(Math.abs(w2[k]-old)<.3)w2[k]=+(w2[k]+d).toFixed(3)}}
+      for(const w2 of walls){if(w2===w||w2.ax===w.ax||w2.removed)continue;if(w2.p>w.a+.1&&w2.p<w.b+.05){const k=Math.abs(w2.a-old)<=Math.abs(w2.b-old)?'a':'b';if(Math.abs(w2[k]-old)<.3)w2[k]=+(w2[k]+d).toFixed(3)}}
       w.p=+(w.p+d).toFixed(3)}
   }
   for(const id in (edits.r||{})){const r=rooms.find(x=>x.id===id);if(r)Object.assign(r,edits.r[id])}

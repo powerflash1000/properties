@@ -107,3 +107,8 @@ Realistic renders: export `model.json` to Blender (Cycles, bpy) for photoreal st
 ## Edit transfer between copies (2026-11-28)
 - The Claude artifact / single-file desktop copy (`window.MODEL_INLINE`) can't save to GitHub without a token, so Sync tab has «نقل التعديلات بين النسخ»: «🔗 افتح صفحة GitHub بتعديلاتي» (opens `PAGES_URL#e=<b64 edits>`), copy link, «⬇ نزّل ملف التعديلات» (`{kind:'prop-edits',v,apt,t,by,edits,photos}`; local photos as data URLs), copy as text, «📂 استورد ملف», «📋 الصق رابط/نص». Pressing 💾 in the inline copy without a token jumps there; with a token it tries a direct save (works from file://) and falls back there on error.
 - `#e=` links and imports now MERGE into local edits (`mergeEdits`: mod deep-merged, del union, add by id, wall ops deduped by JSON, rooms merged) instead of replacing them; a `hashchange` also imports. Then the user presses 💾 on the Pages page. When Alaa sends an edits file in chat, apply its `edits` to `model.json`.
+
+## Walls follow room sizes + wall drag (2026-11-29)
+- Bug: `resizeRoom` only moved a wall when the room edge sat within 3 cm of its face; many rooms are ~5 cm off, so only the floor moved. Now `edgeWalls(r,edge,tgt)` takes walls within 16 cm, moves each so its face lands exactly on the new edge, and pins the room edge in `edits.r`. The Rooms tab ±10 buttons use it too (room-only change when that edge has no wall).
+- Master fixed in model.json to Alaa's sizes (3.85 × 3.90): H8b → p 4.175 (to 23.565), H12a/H12b → p 8.275, V9 → 4.1..8.4, new V7d (x 17.82, z 7.67..8.4) closes the dressing's south-west corner.
+- Edit mode: tapping a wall (not an opening) shows a cyan double arrow (`wallGz`, handle 'wall'); drag = `mv` op (5 cm snap), rooms beside it resize, one undo step.
